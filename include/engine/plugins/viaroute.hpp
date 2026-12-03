@@ -26,9 +26,11 @@ class ViaRoutePlugin final : public BasePlugin
                             int max_alternatives,
                             std::optional<double> default_radius);
 
-    Status HandleRequest(const RoutingAlgorithmsInterface &algorithms,
-                         const api::RouteParameters &route_parameters,
-                         osrm::engine::api::ResultT &json_result) const;
+    Status
+    HandleRequest(const RoutingAlgorithmsInterface &algorithms,
+                  const api::RouteParameters &route_parameters,
+                  osrm::engine::api::ResultT &json_result,
+                  const DataFacade<routing_algorithms::mld::Algorithm> *mld_facade = nullptr) const;
 };
 } // namespace osrm::engine::plugins
 

@@ -310,7 +310,8 @@ void relaxOutgoingEdges(const DataFacade<Algorithm> &facade,
     const auto &cells = facade.GetCellStorage();
     const auto &metric = facade.GetCellMetric();
 
-    const auto level = getNodeQueryLevel(partition, heapNode.node, args...);
+    const auto level = dynamic::queryLevel(
+        getNodeQueryLevel(partition, heapNode.node, args...), heapNode.node, partition);
 
     static constexpr auto IS_MAP_MATCHING =
         std::is_same_v<SearchEngineData<mld::Algorithm>::MapMatchingQueryHeap, Heap>;
@@ -339,7 +340,8 @@ void relaxOutgoingEdges(const DataFacade<Algorithm> &facade,
                 BOOST_ASSERT(destination != cell.GetDestinationNodes().end());
                 const NodeID to = *destination;
 
-                if (shortcut_weight != INVALID_EDGE_WEIGHT && heapNode.node != to)
+                if (shortcut_weight != INVALID_EDGE_WEIGHT && heapNode.node != to &&
+                    (!dynamic::active || !facade.ExcludeNode(to)))
                 {
                     const EdgeWeight to_weight = heapNode.weight + shortcut_weight;
                     BOOST_ASSERT(to_weight >= heapNode.weight);
@@ -384,7 +386,8 @@ void relaxOutgoingEdges(const DataFacade<Algorithm> &facade,
                 BOOST_ASSERT(source != cell.GetSourceNodes().end());
                 const NodeID to = *source;
 
-                if (shortcut_weight != INVALID_EDGE_WEIGHT && heapNode.node != to)
+                if (shortcut_weight != INVALID_EDGE_WEIGHT && heapNode.node != to &&
+                    (!dynamic::active || !facade.ExcludeNode(to)))
                 {
                     const EdgeWeight to_weight = heapNode.weight + shortcut_weight;
                     BOOST_ASSERT(to_weight >= heapNode.weight);
@@ -522,7 +525,7 @@ std::optional<std::pair<NodeID, EdgeWeight>> runSearch(const DataFacade<Algorith
     EdgeWeight forward_heap_min = forward_heap.MinKey();
     EdgeWeight reverse_heap_min = reverse_heap.MinKey();
     while (forward_heap.Size() + reverse_heap.Size() > 0 &&
-           forward_heap_min + reverse_heap_min < weight)
+           forward_heap_min + reverse_heap_min < weight && !dynamic::cancelled())
     {
         if (!forward_heap.Empty())
         {
@@ -546,6 +549,8 @@ std::optional<std::pair<NodeID, EdgeWeight>> runSearch(const DataFacade<Algorith
         return {};
     }
 
+    if (dynamic::active && dynamic::active->exhausted)
+        return {};
     return {{middle, weight}};
 }
 
@@ -558,6 +563,7 @@ UnpackedPath search(SearchEngineData<Algorithm> &engine_working_data,
                     EdgeWeight weight_upper_bound,
                     const Args &...args)
 {
+    dynamic::SearchScope search_scope;
     auto searchResult = runSearch(
         facade, forward_heap, reverse_heap, force_step_nodes, weight_upper_bound, args...);
     if (!searchResult)
@@ -594,7 +600,8 @@ UnpackedPath search(SearchEngineData<Algorithm> &engine_working_data,
         }
         else
         { // an overlay graph edge
-            LevelID level = getNodeQueryLevel(partition, source, args...);
+            LevelID level = dynamic::queryLevel(
+                getNodeQueryLevel(partition, source, args...), source, partition);
             CellID parent_cell_id = partition.GetCell(level, source);
             BOOST_ASSERT(parent_cell_id == partition.GetCell(level, target));
 
@@ -605,7 +612,7 @@ UnpackedPath search(SearchEngineData<Algorithm> &engine_working_data,
             bool cache_hit = false;
             if constexpr (has_cache)
             {
-                if (engine_working_data.unpacking_cache)
+                if (engine_working_data.unpacking_cache && !dynamic::active)
                 {
                     MLDUnpackingCacheKey cache_key{source, target, sublevel, parent_cell_id};
                     auto &cache = *engine_working_data.unpacking_cache;
@@ -652,7 +659,7 @@ UnpackedPath search(SearchEngineData<Algorithm> &engine_working_data,
 
                 if constexpr (has_cache)
                 {
-                    if (engine_working_data.unpacking_cache)
+                    if (engine_working_data.unpacking_cache && !dynamic::active)
                     {
                         MLDUnpackingCacheKey cache_key{source, target, sublevel, parent_cell_id};
                         engine_working_data.unpacking_cache->insert(

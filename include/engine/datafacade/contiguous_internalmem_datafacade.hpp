@@ -7,6 +7,7 @@
 
 #include "engine/algorithm.hpp"
 #include "engine/approach.hpp"
+#include "engine/dynamic_exclusions.hpp"
 #include "engine/geospatial_query.hpp"
 
 #include "storage/shared_datatype.hpp"
@@ -23,6 +24,7 @@
 #include <cstddef>
 #include <iterator>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -430,7 +432,11 @@ class ContiguousInternalMemoryDataFacadeBase : public BaseDataFacade
     { return edge_based_node_data.GetClassData(edge_based_node_id); }
 
     bool ExcludeNode(const NodeID edge_based_node_id) const override final
-    { return (edge_based_node_data.GetClassData(edge_based_node_id) & exclude_mask) > 0; }
+    {
+        const auto classes = edge_based_node_data.GetClassData(edge_based_node_id);
+        return (classes & exclude_mask) > 0 ||
+               (dynamic::active && dynamic::active->excludes(edge_based_node_id, classes));
+    }
 
     std::vector<std::string> GetClasses(const extractor::ClassData class_data) const override final
     {
@@ -711,7 +717,32 @@ class ContiguousInternalMemoryDataFacade<MLD> final
       public ContiguousInternalMemoryAlgorithmDataFacade<MLD>
 {
   private:
+    mutable std::once_flag dynamic_classes_once;
+    mutable dynamic::CellClasses dynamic_cell_classes;
+
   public:
+    const dynamic::CellClasses &GetDynamicCellClasses() const
+    {
+        std::call_once(
+            dynamic_classes_once,
+            [this]()
+            {
+                const auto &partition = GetMultiLevelPartition();
+                dynamic_cell_classes.resize(partition.GetNumberOfLevels());
+                for (LevelID level = 1; level < partition.GetNumberOfLevels(); ++level)
+                    dynamic_cell_classes[level].resize(partition.GetNumberOfCells(level), 0);
+                for (NodeID node = 0; node < GetNumberOfNodes(); ++node)
+                {
+                    const auto classes = GetClassData(node);
+                    if (classes == 0)
+                        continue;
+                    for (LevelID level = 1; level < partition.GetNumberOfLevels(); ++level)
+                        dynamic_cell_classes[level][partition.GetCell(level, node)] |= classes;
+                }
+            });
+        return dynamic_cell_classes;
+    }
+
     ContiguousInternalMemoryDataFacade(const std::shared_ptr<ContiguousBlockAllocator> &allocator,
                                        const std::string &metric_name,
                                        const std::size_t exclude_index)

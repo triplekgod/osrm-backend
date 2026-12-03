@@ -1,0 +1,77 @@
+# syntax=docker/dockerfile:1.7
+FROM debian:trixie-slim AS builder
+ARG DOCKER_TAG
+ARG BUILD_CONCURRENCY=2
+ENV VCPKG_MAX_CONCURRENCY=2 CMAKE_BUILD_PARALLEL_LEVEL=2
+# Pinned vcpkg baseline; keep in sync with vcpkg-configuration.json at the repo root.
+ARG VCPKG_COMMIT=c3867e714dd3a51c272826eea77267876517ed99
+
+RUN apt-get update && \
+    apt-get -y --no-install-recommends --no-install-suggests install \
+        autoconf \
+        automake \
+        build-essential \
+        ca-certificates \
+        ccache \
+        cmake \
+        curl \
+        git \
+        libtool \
+        make \
+        ninja-build \
+        pkg-config \
+        tar \
+        unzip \
+        zip && \
+    rm -rf /var/lib/apt/lists/*
+
+# NOTE: VCPKG_ROOT lives outside /opt so the runstage's COPY --from=builder /opt
+# /opt doesn't drag the ~5 GB vcpkg tree along.
+ENV VCPKG_ROOT=/vcpkg \
+    VCPKG_FORCE_SYSTEM_BINARIES=1
+RUN mkdir -p ${VCPKG_ROOT} && \
+    curl -fsSL https://github.com/microsoft/vcpkg/archive/${VCPKG_COMMIT}.tar.gz | \
+    tar -xz --strip-components=1 -C ${VCPKG_ROOT} && \
+    ${VCPKG_ROOT}/bootstrap-vcpkg.sh -disableMetrics
+
+WORKDIR /src
+
+# Keep dependency installation in its own layer for source-only rebuilds.
+COPY vcpkg.json vcpkg-configuration.json ./
+COPY vcpkg-overlay-ports/ ./vcpkg-overlay-ports/
+COPY scripts/install_native_dependencies.sh /usr/local/bin/install-native-dependencies
+COPY scripts/create_native_registry.py /usr/local/bin/create-native-registry.py
+RUN apt-get update && apt-get install -y --no-install-recommends python3-minimal && rm -rf /var/lib/apt/lists/*
+# TARGETARCH is auto-populated by BuildKit (amd64, arm64).  Map it to the
+# matching vcpkg triplet so native ARM64 builds don't fail with a hardcoded
+# x64-linux triplet (see docker/build-push-action platforms: linux/arm64).
+ARG TARGETARCH=amd64
+RUN bash /usr/local/bin/install-native-dependencies "${TARGETARCH}"
+
+# Now copy the rest of the source tree. This layer is the one that gets
+# invalidated by code changes; everything above stays cached.
+COPY . /src
+RUN cp /vcpkg-local-configuration.json /src/vcpkg-configuration.json
+
+
+RUN cmake -S /src -B /src/build -G Ninja \
+      -DCMAKE_TOOLCHAIN_FILE=/vcpkg/scripts/buildsystems/vcpkg.cmake \
+      -DCMAKE_BUILD_TYPE=Release -DENABLE_ASSERTIONS=Off -DENABLE_LTO=Off \
+      -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache && \
+    cmake --build /src/build --parallel ${BUILD_CONCURRENCY} \
+      --target osrm-routed osrm-extract osrm-partition osrm-customize
+RUN mkdir -p /opt/osrm-dynamic/bin /opt/osrm-dynamic/lib && \
+    cp /src/build/osrm-routed /src/build/osrm-extract /src/build/osrm-partition /src/build/osrm-customize /opt/osrm-dynamic/bin/ && \
+    find /src/build/vcpkg_installed -name 'libtbb*.so*' -exec cp -a {} /opt/osrm-dynamic/lib/ \;
+
+FROM debian:trixie-slim AS runtime
+RUN apt-get update && apt-get install -y --no-install-recommends libgcc-s1 libstdc++6 python3-minimal && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /opt/osrm-dynamic/bin/ /usr/local/bin/
+COPY --from=builder /opt/osrm-dynamic/lib/ /usr/local/lib/
+COPY --from=builder /src/profiles/ /opt/
+RUN ldconfig /usr/local/lib && osrm-routed --version
+LABEL org.opencontainers.image.source="https://github.com/Project-OSRM/osrm-backend" \
+      org.opencontainers.image.revision="26a73bd16dd0fba18dc4adc92b5c022bcc40cabe+dynamic-exclusions"
+WORKDIR /data
+EXPOSE 5000
+CMD ["osrm-routed", "--algorithm", "mld", "--mmap=true", "/data/region.osrm"]

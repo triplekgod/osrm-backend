@@ -104,6 +104,8 @@ Status MatchPlugin::HandleRequest(const RoutingAlgorithmsInterface &algorithms,
                                   const api::MatchParameters &parameters,
                                   osrm::engine::api::ResultT &result) const
 {
+    if (!parameters.exclude_polygons.empty())
+        return Error("NotImplemented", "Dynamic polygons are supported only by route.", result);
     if (!algorithms.HasMapMatching())
     {
         return Error("NotImplemented",

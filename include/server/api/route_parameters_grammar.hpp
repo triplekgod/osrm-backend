@@ -4,6 +4,7 @@
 #include "server/api/base_parameters_grammar.hpp"
 #include "engine/api/route_parameters.hpp"
 
+#include <boost/fusion/include/std_pair.hpp>
 #include <boost/spirit/home/x3.hpp>
 
 namespace osrm::server::api::route_grammar
@@ -100,10 +101,43 @@ inline const auto waypoints_rule =
     x3::lit("waypoints=") >
     (size_t_ % ';')[([](auto &ctx) { x3::get<params_tag>(ctx).get().waypoints = x3::_attr(ctx); })];
 
+inline const auto exclusion_point =
+    x3::rule<struct exclusion_point_tag, std::pair<double, double>>{"exclusion_point"} =
+        x3::double_ >> ',' >> x3::double_;
+inline const auto exclusion_ring =
+    x3::rule<struct exclusion_ring_tag, std::vector<std::pair<double, double>>>{"exclusion_ring"} =
+        exclusion_point % ';';
+inline const auto exclusion_polygons_rule =
+    x3::lit("exclude_polygons=") >
+    (exclusion_ring %
+     '|')[([](auto &ctx)
+           {
+               auto &polygons = x3::get<params_tag>(ctx).get().exclude_polygons;
+               const auto &rings = x3::_attr(ctx);
+               polygons.insert(polygons.end(), rings.begin(), rings.end());
+           })];
+
+inline const auto exclusion_radius_point =
+    x3::rule<struct exclusion_radius_point_tag,
+             std::pair<std::pair<double, double>, double>>{"exclusion_radius_point"} =
+        exclusion_point >> ',' >> x3::double_;
+inline const auto exclusion_points_rule =
+    x3::lit("exclude_points=") >
+    (exclusion_radius_point % ';')[([](auto &ctx)
+    {
+        auto &params = x3::get<params_tag>(ctx).get();
+        for (const auto &point : x3::_attr(ctx))
+            if (!params.addExclusionPoint(point.first.first, point.first.second, point.second))
+            {
+                x3::_pass(ctx) = false;
+                return;
+            }
+    })];
+
 // Route options = base options + route extensions
 inline const auto route_options = x3::rule<struct route_options_tag>{"route_options"} =
     base_grammar::base_options | waypoints_rule | steps_rule | geometries_rule | overview_rule |
-    annotations_rule;
+    annotations_rule | exclusion_polygons_rule | exclusion_points_rule;
 
 // Route root rule
 inline const auto root_rule = x3::rule<struct route_root_tag>{"route_root"} =

@@ -30,6 +30,8 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include "engine/api/base_parameters.hpp"
 
+#include <cmath>
+#include <utility>
 #include <vector>
 
 namespace osrm::engine::api
@@ -165,6 +167,29 @@ struct RouteParameters : public BaseParameters
     {
     }
 
+    std::vector<std::vector<std::pair<double, double>>> exclude_polygons;
+
+    // Conservative bounding rectangle of a spherical radius around a forbidden point.
+    bool addExclusionPoint(double lon, double lat, double radius)
+    {
+        if (!std::isfinite(lon) || !std::isfinite(lat) || !std::isfinite(radius) ||
+            lon < -180 || lon > 180 || lat < -85 || lat > 85 || radius < 1 ||
+            radius > 10000 || exclude_polygons.size() >= 8)
+            return false;
+        constexpr double pi = 3.14159265358979323846;
+        constexpr double earth_radius = 6371000.0;
+        const double angular = radius / earth_radius;
+        // A small margin covers coordinate rounding to integer microdegrees.
+        const double dy = angular * 180 / pi + 0.000002;
+        const double dx = std::asin(std::sin(angular) / std::cos(lat * pi / 180)) *
+                              180 / pi + 0.000002;
+        if (lon - dx < -180 || lon + dx > 180 || lat - dy < -85 || lat + dy > 85)
+            return false;
+        exclude_polygons.push_back({{lon - dx, lat - dy}, {lon + dx, lat - dy},
+                                    {lon + dx, lat + dy}, {lon - dx, lat + dy}});
+        return true;
+    }
+
     bool steps = false;
     // TODO: in v6 we should remove the boolean and only keep the number parameter; for compat.
     bool alternatives = false;
@@ -186,7 +211,25 @@ struct RouteParameters : public BaseParameters
             std::all_of(waypoints.begin(),
                         waypoints.end(),
                         [this](const auto &w) { return w < coordinates.size(); });
-        return coordinates_ok && base_params_ok && valid_waypoints;
+        const bool polygons_ok =
+            exclude_polygons.size() <= 8 &&
+            std::all_of(exclude_polygons.begin(),
+                        exclude_polygons.end(),
+                        [](const auto &ring)
+                        {
+                            return ring.size() >= 3 && ring.size() <= 513 &&
+                                   std::all_of(ring.begin(),
+                                               ring.end(),
+                                               [](const auto &point)
+                                               {
+                                                   return std::isfinite(point.first) &&
+                                                          std::isfinite(point.second) &&
+                                                          point.first >= -180 &&
+                                                          point.first <= 180 &&
+                                                          point.second >= -85 && point.second <= 85;
+                                               });
+                        });
+        return coordinates_ok && base_params_ok && valid_waypoints && polygons_ok;
     }
 };
 

@@ -1,4 +1,6 @@
+.git
 build
-cmake-build-*
+build-*
 node_modules
-test
+*.log
+.build-status.json

@@ -344,6 +344,40 @@ bool parseRouteParameters(const rj::Value &doc,
     if (!parseBaseParameters(doc, params, error))
         return false;
 
+    if (const auto it = doc.FindMember("exclude_polygons"); it != doc.MemberEnd())
+    {
+        if (!it->value.IsArray() || it->value.Size() > 8)
+            return fail(error, "exclude_polygons must be an array of at most 8 exterior rings");
+        for (const auto &ring : it->value.GetArray())
+        {
+            if (!ring.IsArray() || ring.Size() < 3 || ring.Size() > 513)
+                return fail(error, "each exclusion ring must contain 3..513 lon,lat points");
+            std::vector<std::pair<double, double>> points;
+            for (const auto &point : ring.GetArray())
+            {
+                if (!point.IsArray() || point.Size() != 2 || !point[0].IsNumber() ||
+                    !point[1].IsNumber())
+                    return fail(error, "exclusion vertices must be [longitude,latitude]");
+                points.emplace_back(point[0].GetDouble(), point[1].GetDouble());
+            }
+            params.exclude_polygons.push_back(std::move(points));
+        }
+    }
+
+    if (const auto it = doc.FindMember("exclude_points"); it != doc.MemberEnd())
+    {
+        if (!it->value.IsArray() || it->value.Size() > 8)
+            return fail(error, "exclude_points must contain at most 8 [longitude,latitude,radius_metres] entries");
+        for (const auto &point : it->value.GetArray())
+        {
+            if (!point.IsArray() || point.Size() != 3 || !point[0].IsNumber() ||
+                !point[1].IsNumber() || !point[2].IsNumber() ||
+                !params.addExclusionPoint(point[0].GetDouble(), point[1].GetDouble(),
+                                          point[2].GetDouble()))
+                return fail(error, "Invalid exclusion point: radius 1..10000 metres, at most 8 points and polygons combined, no polar or antimeridian crossing");
+        }
+    }
+
     if (const auto it = doc.FindMember("steps"); it != doc.MemberEnd())
     {
         if (!it->value.IsBool())

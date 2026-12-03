@@ -22,6 +22,7 @@
 #include "util/json_container.hpp"
 
 #include <memory>
+#include <type_traits>
 
 namespace osrm::engine
 {
@@ -80,6 +81,13 @@ class Engine final : public EngineInterface
                                 << routing_algorithms::name<Algorithm>();
             facade_provider = std::make_unique<ImmutableProvider<Algorithm>>(config.storage_config);
         }
+        if constexpr (std::is_same_v<Algorithm, routing_algorithms::mld::Algorithm>)
+        {
+            api::RouteParameters base;
+            const auto facade = facade_provider->Get(base);
+            if (facade)
+                facade->GetDynamicCellClasses();
+        }
     }
 
     Engine(Engine &&) noexcept = delete;
@@ -90,7 +98,17 @@ class Engine final : public EngineInterface
     virtual ~Engine() override = default;
 
     Status Route(const api::RouteParameters &params, api::ResultT &result) const override final
-    { return route_plugin.HandleRequest(GetAlgorithms(params), params, result); }
+    {
+        if constexpr (std::is_same_v<Algorithm, routing_algorithms::mld::Algorithm>)
+        {
+            auto base = params;
+            base.exclude.clear();
+            const auto facade = facade_provider->Get(base);
+            return route_plugin.HandleRequest(
+                RoutingAlgorithms<Algorithm>{heaps, facade}, params, result, facade.get());
+        }
+        return route_plugin.HandleRequest(GetAlgorithms(params), params, result);
+    }
 
     Status Table(const api::TableParameters &params, api::ResultT &result) const override final
     { return table_plugin.HandleRequest(GetAlgorithms(params), params, result); }

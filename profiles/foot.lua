@@ -43,6 +43,7 @@ function setup()
       area_simplify_threshold       = enable_area_meshing and area_simplify_threshold or 0,
     },
 
+    classes = Sequence { 'steps', 'ferry', 'unpaved', 'bridge', 'tunnel', 'toll' },
     default_mode            = mode.walking,
     default_speed           = walking_speed,
     oneway_handling         = 'specific',     -- respect 'oneway:foot' but not 'oneway'
@@ -224,7 +225,7 @@ local function handle_sidewalk_separate(profile, way, result, data)
 end
 
 -- main entry point for processsing a way
-function process_way(profile, way, result, relations)
+function process_way_without_dynamic_classes(profile, way, result, relations)
   -- the intial filtering of ways based on presence of tags
   -- affects processing times significantly, because all ways
   -- have to be checked.
@@ -313,6 +314,32 @@ function process_way(profile, way, result, relations)
   }
 
   WayHandlers.run(profile, way, result, data, handlers)
+end
+
+local unpaved_surfaces = Set {
+  'unpaved', 'gravel', 'fine_gravel', 'compacted', 'dirt', 'ground',
+  'earth', 'grass', 'mud', 'sand', 'woodchips', 'pebblestone', 'rock', 'snow', 'ice'
+}
+
+function process_way(profile, way, result, relations)
+  process_way_without_dynamic_classes(profile, way, result, relations)
+  local function enabled(value)
+    return value and value ~= '' and value ~= 'no' and value ~= 'false' and value ~= '0'
+  end
+  local flags = {
+    steps = way:get_value_by_key('highway') == 'steps',
+    ferry = way:get_value_by_key('route') == 'ferry',
+    unpaved = unpaved_surfaces[way:get_value_by_key('surface') or ''] == true,
+    bridge = enabled(way:get_value_by_key('bridge')),
+    tunnel = enabled(way:get_value_by_key('tunnel')),
+    toll = way:get_value_by_key('toll') == 'yes'
+  }
+  for name, flag in pairs(flags) do
+    if flag then
+      result.forward_classes[name] = true
+      result.backward_classes[name] = true
+    end
+  end
 end
 
 -- Plazas mapped as multipolygon relations rather than closed ways.
